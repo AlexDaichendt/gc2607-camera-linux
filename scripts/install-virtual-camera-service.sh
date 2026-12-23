@@ -14,17 +14,22 @@ set -euo pipefail
 # Re-runnable: every step is idempotent.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PREFIX="${GC2607_PREFIX:-$HOME/opt/gc2607-ipu6}"
+INSTALL_SCRIPTS_DIR="${PREFIX}/scripts"
 
 VIDEO_NR="${GC2607_VCAM_VIDEO_NR:-60}"
 LABEL="${GC2607_VCAM_LABEL:-GC2607 Virtual Camera}"
 EXCLUSIVE_CAPS="${GC2607_VCAM_EXCLUSIVE_CAPS:-1}"
 MAX_BUFFERS="${GC2607_VCAM_MAX_BUFFERS:-2}"
 
-UNIT_NAME="gc2607-camera"
+UNIT_NAME="${GC2607_VCAM_UNIT_NAME:-gc2607-camera}"
 UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${UNIT_NAME}.service"
 
 MODULES_LOAD_CONF="/etc/modules-load.d/gc2607-v4l2loopback.conf"
-MODPROBE_CONF="/etc/modprobe.d/gc2607-v4l2loopback.conf"
+# Prefix with zz- so this overrides distro drop-ins such as Ubuntu/Debian's
+# /etc/modprobe.d/v4l2-relayd.conf (which otherwise sorts after gc2607-*).
+MODPROBE_CONF="/etc/modprobe.d/zz-gc2607-v4l2loopback.conf"
+LEGACY_MODPROBE_CONF="/etc/modprobe.d/gc2607-v4l2loopback.conf"
 
 echo "==> Installing v4l2loopback auto-load drop-ins (sudo)"
 
@@ -41,8 +46,27 @@ options v4l2loopback devices=1 video_nr=${VIDEO_NR} card_label="${LABEL}" exclus
 EOF
 echo "    wrote $MODPROBE_CONF"
 
+if [[ -e "$LEGACY_MODPROBE_CONF" ]]; then
+    sudo rm -f "$LEGACY_MODPROBE_CONF"
+    echo "    removed legacy $LEGACY_MODPROBE_CONF"
+fi
+
+echo "==> Installing runtime scripts to ${INSTALL_SCRIPTS_DIR}"
+install -d -m 0755 "$INSTALL_SCRIPTS_DIR"
+install -m 0755 "$ROOT/scripts/virtual-camera.sh" "$INSTALL_SCRIPTS_DIR/virtual-camera.sh"
+install -m 0755 "$ROOT/scripts/run-virtual-camera-feeder.sh" "$INSTALL_SCRIPTS_DIR/run-virtual-camera-feeder.sh"
+
 echo "==> Installing WirePlumber desktop integration"
 "$ROOT/scripts/install-virtual-camera-desktop.sh"
+
+# Use systemd %h specifier when PREFIX is under $HOME so the unit has no
+# hardcoded username or temporary clone path.
+if [[ "$PREFIX" == "$HOME"/* ]]; then
+    UNIT_PREFIX="%h/${PREFIX#"$HOME"/}"
+else
+    UNIT_PREFIX="$PREFIX"
+fi
+UNIT_SCRIPT="${UNIT_PREFIX}/scripts/virtual-camera.sh"
 
 echo "==> Installing systemd --user relayd engine service"
 mkdir -p "$(dirname "$UNIT_FILE")"
@@ -57,7 +81,11 @@ Wants=pipewire.service wireplumber.service
 
 [Service]
 Type=simple
-ExecStart=${ROOT}/scripts/virtual-camera.sh run
+Environment="GC2607_PREFIX=${UNIT_PREFIX}"
+Environment="GC2607_VCAM_VIDEO_NR=${VIDEO_NR}"
+Environment="GC2607_VCAM_LABEL=${LABEL}"
+ExecStart=${UNIT_SCRIPT} run
+ExecStartPost=-${UNIT_SCRIPT} register --wait
 Restart=on-failure
 RestartSec=5
 
@@ -72,6 +100,7 @@ systemctl --user enable --now "${UNIT_NAME}.service"
 echo
 echo "Done. The GC2607 virtual camera is now persistent across reboots."
 echo "  - v4l2loopback auto-loads at boot (/dev/video${VIDEO_NR} = '${LABEL}')"
+echo "  - runtime scripts installed in ${INSTALL_SCRIPTS_DIR} (independent of git clone)"
 echo "  - ${UNIT_NAME}.service starts the relayd engine on login"
 echo
-echo "Check status with: scripts/virtual-camera.sh status"
+echo "Check status with: ${INSTALL_SCRIPTS_DIR}/virtual-camera.sh status"

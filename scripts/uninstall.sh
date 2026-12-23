@@ -42,6 +42,7 @@ ETC_FILES=(
     /etc/modules-load.d/gc2607.conf
     /etc/modules-load.d/gc2607-v4l2loopback.conf
     /etc/modprobe.d/gc2607-v4l2loopback.conf
+    /etc/modprobe.d/zz-gc2607-v4l2loopback.conf
     /etc/udev/rules.d/70-ipu6-psys.rules
     /etc/v4l2-relayd.d/gc2607.conf
 )
@@ -126,12 +127,17 @@ done
 # --- 5. Remove the per-user virtual-camera integration -------------------
 step "Removing user integration for '$TARGET_USER'"
 WP_CONF="${USER_CONFIG}/wireplumber/wireplumber.conf.d/50-gc2607-virtual-camera.conf"
-USER_UNIT="${USER_CONFIG}/systemd/user/gc2607-camera.service"
-
 # Stop/disable the manual --user relayd engine service if present.
-if [[ -e "$USER_UNIT" ]]; then
-    runuser -u "$TARGET_USER" -- systemctl --user disable --now gc2607-camera.service 2>/dev/null || true
-    rm -f "$USER_UNIT" && note "removed $USER_UNIT"
+removed_unit=0
+for unit_name in gc2607-virtual-camera.service gc2607-camera.service; do
+    unit_path="${USER_CONFIG}/systemd/user/${unit_name}"
+    if [[ -e "$unit_path" ]]; then
+        runuser -u "$TARGET_USER" -- systemctl --user disable --now "$unit_name" 2>/dev/null || true
+        rm -f "$unit_path" && note "removed $unit_path"
+        removed_unit=1
+    fi
+done
+if [[ "$removed_unit" -eq 1 ]]; then
     runuser -u "$TARGET_USER" -- systemctl --user daemon-reload 2>/dev/null || true
 else
     note "no user service unit"

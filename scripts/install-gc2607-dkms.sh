@@ -30,12 +30,16 @@ if [[ -z "$PACKAGE_VERSION" ]]; then
     exit 1
 fi
 
-# Point /usr/src at the in-repo driver tree instead of copying files in.
-ln -sfn "$DRIVER" "/usr/src/${PACKAGE_NAME}-${PACKAGE_VERSION}"
+# Copy the driver sources into /usr/src instead of symlinking into the git
+# checkout, so DKMS autoinstall keeps working after kernel upgrades even if the
+# checkout is later moved or deleted.
+DKMS_SRC="/usr/src/${PACKAGE_NAME}-${PACKAGE_VERSION}"
+rm -rf "$DKMS_SRC"
+install -d -m 0755 "$DKMS_SRC"
+install -m 0644 "$DRIVER/gc2607.c" "$DRIVER/Makefile" "$DRIVER/dkms.conf" "$DKMS_SRC/"
 
-# dkms add copies source into /var/lib/dkms at registration time — it does NOT
-# re-read from /usr/src on subsequent installs. Always remove+add so the build
-# directory reflects the current source tree before installing.
+# Remove any previous DKMS registration for this version before re-adding so
+# rebuilt artifacts always reflect the freshly copied /usr/src tree.
 dkms remove -m "$PACKAGE_NAME" -v "$PACKAGE_VERSION" --all 2>/dev/null || true
 dkms add -m "$PACKAGE_NAME" -v "$PACKAGE_VERSION"
 dkms install -m "$PACKAGE_NAME" -v "$PACKAGE_VERSION"

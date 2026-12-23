@@ -25,7 +25,13 @@ if [[ "$AE_MODE" == "manual" ]]; then
     AE_PROPS+=" exposure-time=$EXPOSURE_TIME gain=$GAIN"
 fi
 
-RELAYD="${GC2607_RELAYD_BIN:-/usr/bin/v4l2-relayd}"
+if [[ -n "${GC2607_RELAYD_BIN:-}" ]]; then
+    RELAYD="$GC2607_RELAYD_BIN"
+elif [[ -x "$PREFIX/bin/v4l2-relayd" ]]; then
+    RELAYD="$PREFIX/bin/v4l2-relayd"
+else
+    RELAYD="/usr/bin/v4l2-relayd"
+fi
 
 if ! command -v "$RELAYD" >/dev/null 2>&1 && [[ ! -x "$RELAYD" ]]; then
     echo "Missing v4l2-relayd binary: $RELAYD" >&2
