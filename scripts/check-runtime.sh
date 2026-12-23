@@ -24,7 +24,7 @@ done
 echo "--- GC2607 sensor driver ---"
 dkms status -m gc2607 2>/dev/null || true
 modinfo gc2607 >/dev/null 2>&1 && echo "gc2607: modinfo ok" || echo "gc2607: missing from module tree"
-lsmod | rg "^gc2607\b" || echo "gc2607: not loaded"
+lsmod | grep -E "^gc2607[[:space:]]" || echo "gc2607: not loaded"
 if [[ -d /sys/bus/i2c/drivers/gc2607 ]]; then
     find /sys/bus/i2c/drivers/gc2607 -maxdepth 1 -mindepth 1 -printf "%f\n" 2>/dev/null | sort
 else
@@ -33,7 +33,7 @@ fi
 
 echo "--- IPU6 modules and PSYS ---"
 dkms status -m ipu6-drivers 2>/dev/null || true
-lsmod | rg "intel_ipu6|intel-ipu6" || true
+lsmod | grep -E "intel_ipu6|intel-ipu6" || true
 [[ -e /dev/ipu-psys0 ]] && ls -l /dev/ipu-psys0 || echo "/dev/ipu-psys0: absent"
 
 echo "--- HAL assets ---"
@@ -48,5 +48,5 @@ v4l2-ctl --list-devices 2>/dev/null || true
 
 echo "--- virtual camera ---"
 modinfo v4l2loopback >/dev/null 2>&1 && echo "v4l2loopback: modinfo ok" || echo "v4l2loopback: missing from module tree"
-lsmod | rg "^v4l2loopback\b" || echo "v4l2loopback: not loaded"
+lsmod | grep -E "^v4l2loopback[[:space:]]" || echo "v4l2loopback: not loaded"
 "$(dirname "$0")/virtual-camera.sh" status 2>/dev/null || true

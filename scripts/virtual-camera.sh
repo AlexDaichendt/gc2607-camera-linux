@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-UNIT_NAME="${GC2607_VCAM_UNIT_NAME:-gc2607-virtual-camera}"
+if [[ -n "${GC2607_VCAM_UNIT_NAME:-}" ]]; then
+    UNIT_NAME="$GC2607_VCAM_UNIT_NAME"
+elif [[ -e "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gc2607-virtual-camera.service" ]]; then
+    UNIT_NAME="gc2607-virtual-camera"
+elif [[ -e "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gc2607-camera.service" ]]; then
+    UNIT_NAME="gc2607-camera"
+else
+    UNIT_NAME="gc2607-virtual-camera"
+fi
 UNIT="${UNIT_NAME}.service"
 VIDEO_NR="${GC2607_VCAM_VIDEO_NR:-60}"
 DEVICE="${GC2607_VCAM_DEVICE:-/dev/video${VIDEO_NR}}"
@@ -93,7 +101,7 @@ ensure_loopback() {
 
     ensure_configured_device_is_free
 
-    if lsmod | rg -q '^v4l2loopback\b'; then
+    if lsmod | grep -Eq '^v4l2loopback[[:space:]]'; then
         echo "v4l2loopback is already loaded, but '$LABEL' was not found." >&2
         echo "Without v4l2loopback-ctl, this script cannot add another loopback device dynamically." >&2
         echo "Stop other loopback users, unload the module, or set GC2607_VCAM_VIDEO_NR to an existing labelled device." >&2
@@ -119,9 +127,28 @@ ensure_loopback() {
     DEVICE="$found"
 }
 
+device_has_capture_cap() {
+    LC_ALL=C v4l2-ctl -D -d "$DEVICE" 2>/dev/null \
+        | awk '/Device Caps/{flag=1} flag && /Video Capture/{found=1} END{exit !found}'
+}
+
+wait_for_capture_cap() {
+    local steps="${1:-60}"
+    local i
+
+    for ((i = 0; i < steps; i++)); do
+        if device_has_capture_cap; then
+            return 0
+        fi
+        sleep 0.25
+    done
+
+    device_has_capture_cap
+}
+
 pipewire_has_virtual_source() {
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
-        pw-cli ls Node 2>/dev/null | rg -q "object.path = \"v4l2:${DEVICE}\""
+        pw-cli ls Node 2>/dev/null | grep -Fq "object.path = \"v4l2:${DEVICE}\""
 }
 
 add_common_systemd_env() {
@@ -158,20 +185,49 @@ add_common_systemd_env() {
 }
 
 register_pipewire_source() {
+    local wait_capture=0
     local registered=0
+    local wp_state
+
+    if [[ "${1:-}" == "--wait" ]]; then
+        wait_capture=1
+    fi
 
     ensure_loopback
+
+    if [[ "$wait_capture" == 1 ]]; then
+        if ! wait_for_capture_cap 60; then
+            echo "$DEVICE did not expose Video Capture within 15s (v4l2-relayd not ready?)." >&2
+            return 1
+        fi
+    fi
 
     if pipewire_has_virtual_source; then
         echo "PipeWire source registered for $DEVICE."
         return 0
     fi
 
+    # During early desktop login WirePlumber may still be starting up; let it
+    # finish initializing before deciding whether a restart is needed.
+    for _ in {1..20}; do
+        wp_state="$(systemctl --user is-active wireplumber.service 2>/dev/null || true)"
+        [[ "$wp_state" != "activating" ]] && break
+        sleep 0.25
+    done
+
+    if pipewire_has_virtual_source; then
+        echo "PipeWire source registered for $DEVICE."
+        return 0
+    fi
+
+    # v4l2loopback with exclusive_caps=1 flips from Video Output to Video Capture
+    # once v4l2-relayd pushes its splash frames, without emitting a udev change
+    # event. Restarting WirePlumber forces a rescan of the updated capabilities.
     if systemctl --user is-active --quiet wireplumber.service; then
         systemctl --user restart wireplumber.service
     fi
 
-    for _ in {1..20}; do
+    for _ in {1..40}; do
         if pipewire_has_virtual_source; then
             registered=1
             break
@@ -214,9 +270,9 @@ start_engine() {
     local args=()
 
     ensure_loopback
-    register_pipewire_source || true
 
     if systemctl --user is-active --quiet "$UNIT"; then
+        register_pipewire_source --wait || true
         echo "$UNIT is already active."
         echo "Virtual camera: $DEVICE"
         return 0
@@ -242,7 +298,8 @@ start_engine() {
         args+=(--property="RuntimeMaxSec=$GC2607_VCAM_MAX_RUNTIME")
     fi
 
-    systemd-run "${args[@]}" "$ROOT/scripts/run-virtual-camera-feeder.sh"
+    systemd-run "${args[@]}" "$SCRIPT_DIR/run-virtual-camera-feeder.sh"
+    register_pipewire_source --wait || true
     echo "Virtual camera engine started for $DEVICE."
     echo "Select '$LABEL' in the app; the real camera powers on only while the virtual device is open."
 }
@@ -265,7 +322,7 @@ status() {
     if found="$(find_labelled_device)"; then
         echo "Virtual camera: $found ($LABEL)"
         echo "Device name: $(video_name "$found")"
-        caps="$(v4l2-ctl -D -d "$found" 2>/dev/null | sed -n '/Device Caps/,$p' | rg 'Video (Capture|Output)' | paste -sd ', ' - || true)"
+        caps="$(LC_ALL=C v4l2-ctl -D -d "$found" 2>/dev/null | sed -n '/Device Caps/,$p' | grep -E 'Video (Capture|Output)' | paste -sd ', ' - || true)"
         if [[ -n "$caps" ]]; then
             echo "Device caps: $caps"
         fi
@@ -296,10 +353,13 @@ logs() {
 
 run_foreground() {
     ensure_loopback
-    register_pipewire_source || true
     release_raw_camera || true
+    # Do NOT call register_pipewire_source here: under exclusive_caps=1 the
+    # loopback only switches to Video Capture after v4l2-relayd pushes its
+    # splash frames. PipeWire registration must run AFTER relayd starts (via
+    # systemd ExecStartPost=virtual-camera.sh register --wait).
     export GC2607_VCAM_DEVICE="$DEVICE"
-    exec "$ROOT/scripts/run-virtual-camera-feeder.sh"
+    exec "$SCRIPT_DIR/run-virtual-camera-feeder.sh"
 }
 
 unload_loopback() {
@@ -315,7 +375,8 @@ case "${1:-}" in
         echo "Virtual camera prepared: $DEVICE ($LABEL)"
         ;;
     register)
-        register_pipewire_source
+        shift
+        register_pipewire_source "$@"
         ;;
     start)
         start_engine

@@ -118,7 +118,7 @@ Undo it by disabling the service and removing the drop-ins:
 
 ```sh
 systemctl --user disable --now gc2607-camera.service
-sudo rm -f /etc/modules-load.d/gc2607-v4l2loopback.conf /etc/modprobe.d/gc2607-v4l2loopback.conf
+sudo rm -f /etc/modules-load.d/gc2607-v4l2loopback.conf /etc/modprobe.d/zz-gc2607-v4l2loopback.conf /etc/modprobe.d/gc2607-v4l2loopback.conf
 ```
 
 ## Status And Logs
